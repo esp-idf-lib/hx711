@@ -9,7 +9,7 @@
  * 2. Redistributions in binary form must reproduce the above copyright notice,
  *    this list of conditions and the following disclaimer in the documentation
  *    and/or other materials provided with the distribution.
- * 3. Neither the name of the copyright holder nor the names of itscontributors
+ * 3. Neither the name of the copyright holder nor the names of its contributors
  *    may be used to endorse or promote products derived from this software without
  *    specific prior written permission.
  *
@@ -62,23 +62,31 @@ typedef enum
  */
 typedef struct
 {
-    gpio_num_t dout;
-    gpio_num_t pd_sck;
-    hx711_gain_t gain;
+    gpio_num_t dout;     //!< data output pin, the chip pulls it low when a conversion is ready
+    gpio_num_t pd_sck;   //!< clock and power-down pin
+    hx711_gain_t gain;   //!< gain and channel of the next conversion
 } hx711_t;
 
 /**
  * @brief Initialize device
  *
- * Prepare GPIO pins, power up device and set gain
+ * Prepare GPIO pins, power up device and set gain. The call blocks for the
+ * power-up settle time of the chip (400 ms) plus one conversion time.
  *
- * @param dev Device descriptor
- * @return `ESP_OK` on success, `ESP_ERR_TIMEOUT` if device not found
+ * @param dev Device descriptor, `dout` and `pd_sck` must be valid GPIO numbers
+ *            and must differ
+ * @return `ESP_OK` on success
+ * @return `ESP_ERR_INVALID_ARG` if the pins or the gain are invalid
+ * @return `ESP_ERR_TIMEOUT` if the device does not answer
  */
 esp_err_t hx711_init(hx711_t *dev);
 
 /**
  * @brief Set device power up/down
+ *
+ * Power-down keeps the clock pin high for longer than 60 us, power-up releases
+ * it and blocks for the settle time of the chip (400 ms), because the first
+ * conversion after power-up is not valid before that.
  *
  * @param dev Device descriptor
  * @param down Set device power down if true, power up otherwise
@@ -90,8 +98,13 @@ esp_err_t hx711_power_down(hx711_t *dev, bool down);
  * @brief Set device gain and channel
  *
  * @param dev Device descriptor
+ * The gain is applied to the *next* conversion: the function clocks out the
+ * current conversion and sends the extra pulses that select the channel.
+ *
  * @param gain Gain + channel value
- * @return `ESP_OK` on success, `ESP_ERR_TIMEOUT` if device not found
+ * @return `ESP_OK` on success
+ * @return `ESP_ERR_INVALID_ARG` if the gain value is unknown
+ * @return `ESP_ERR_TIMEOUT` if the device does not become ready
  */
 esp_err_t hx711_set_gain(hx711_t *dev, hx711_gain_t gain);
 
@@ -129,9 +142,13 @@ esp_err_t hx711_read_data(hx711_t *dev, int32_t *data);
  * @brief Read average data
  *
  * @param dev Device descriptor
+ * Waits for every sample, therefore it blocks for about `times` conversion
+ * periods (100 ms each on a 10 SPS chip).
+ *
  * @param times Count of samples to read
  * @param[out] data Average ADC data
  * @return `ESP_OK` on success
+ * @return `ESP_ERR_TIMEOUT` if a conversion does not arrive in time
  */
 esp_err_t hx711_read_average(hx711_t *dev, size_t times, int32_t *data);
 
