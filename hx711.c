@@ -9,7 +9,7 @@
  * 2. Redistributions in binary form must reproduce the above copyright notice,
  *    this list of conditions and the following disclaimer in the documentation
  *    and/or other materials provided with the distribution.
- * 3. Neither the name of the copyright holder nor the names of itscontributors
+ * 3. Neither the name of the copyright holder nor the names of its contributors
  *    may be used to endorse or promote products derived from this software without
  *    specific prior written permission.
  *
@@ -37,16 +37,15 @@
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 #include <esp_timer.h>
-#include <ets_sys.h>
-#include <esp_idf_lib_helpers.h>
+#include <esp_rom_sys.h>
 #include "hx711.h"
 
 #define CHECK(x) do { esp_err_t __; if ((__ = x) != ESP_OK) return __; } while (0)
 #define CHECK_ARG(VAL) do { if (!(VAL)) return ESP_ERR_INVALID_ARG; } while (0)
 
-#if HELPER_TARGET_IS_ESP32
 static portMUX_TYPE mux = portMUX_INITIALIZER_UNLOCKED;
-#endif
+
+#define HX711_POWER_UP_MS 400 // the chip needs this long to settle after power-up
 
 #ifndef BIT64
 #define BIT64 BIT
@@ -54,33 +53,29 @@ static portMUX_TYPE mux = portMUX_INITIALIZER_UNLOCKED;
 
 static uint32_t read_raw(gpio_num_t dout, gpio_num_t pd_sck, hx711_gain_t gain)
 {
-#if HELPER_TARGET_IS_ESP32
     portENTER_CRITICAL(&mux);
-#endif
 
     // read data
     uint32_t data = 0;
     for (size_t i = 0; i < 24; i++)
     {
         gpio_set_level(pd_sck, 1);
-        ets_delay_us(1);
+        esp_rom_delay_us(1);
         data |= gpio_get_level(dout) << (23 - i);
         gpio_set_level(pd_sck, 0);
-        ets_delay_us(1);
+        esp_rom_delay_us(1);
     }
 
     // config gain + channel for next read
     for (size_t i = 0; i <= gain; i++)
     {
         gpio_set_level(pd_sck, 1);
-        ets_delay_us(1);
+        esp_rom_delay_us(1);
         gpio_set_level(pd_sck, 0);
-        ets_delay_us(1);
+        esp_rom_delay_us(1);
     }
 
-#if HELPER_TARGET_IS_ESP32
     portEXIT_CRITICAL(&mux);
-#endif
 
     return data;
 }
@@ -90,6 +85,10 @@ static uint32_t read_raw(gpio_num_t dout, gpio_num_t pd_sck, hx711_gain_t gain)
 esp_err_t hx711_init(hx711_t *dev)
 {
     CHECK_ARG(dev);
+    CHECK_ARG(GPIO_IS_VALID_OUTPUT_GPIO(dev->pd_sck));
+    CHECK_ARG(GPIO_IS_VALID_GPIO(dev->dout));
+    CHECK_ARG(dev->dout != dev->pd_sck);
+    CHECK_ARG(dev->gain >= HX711_GAIN_A_128 && dev->gain <= HX711_GAIN_A_64);
 
     gpio_config_t conf =
     {
@@ -115,14 +114,16 @@ esp_err_t hx711_power_down(hx711_t *dev, bool down)
     CHECK_ARG(dev);
 
     CHECK(gpio_set_level(dev->pd_sck, down));
-    vTaskDelay(1);
+    // the chip needs a settle time after power-up, the datasheet asks for
+    // 400 ms before the first conversion is valid
+    vTaskDelay(pdMS_TO_TICKS(down ? 1 : HX711_POWER_UP_MS));
 
     return ESP_OK;
 }
 
 esp_err_t hx711_set_gain(hx711_t *dev, hx711_gain_t gain)
 {
-    CHECK_ARG(dev && gain <= HX711_GAIN_A_64);
+    CHECK_ARG(dev && gain >= HX711_GAIN_A_128 && gain <= HX711_GAIN_A_64);
 
     CHECK(hx711_wait(dev, 200)); // 200 ms timeout
 
@@ -158,10 +159,14 @@ esp_err_t hx711_read_data(hx711_t *dev, int32_t *data)
 {
     CHECK_ARG(dev && data);
 
+    // DOUT is high while the chip is converting
+    if (gpio_get_level(dev->dout))
+        return ESP_ERR_INVALID_STATE;
+
     uint32_t raw = read_raw(dev->dout, dev->pd_sck, dev->gain);
-    if (raw & 0x800000)
-        raw |= 0xff000000;
-    *data = *((int32_t *)&raw);
+
+    // the chip sends 24 bits of two's complement, extend the sign
+    *data = (int32_t)(raw << 8) >> 8;
 
     return ESP_OK;
 }
@@ -174,7 +179,8 @@ esp_err_t hx711_read_average(hx711_t *dev, size_t times, int32_t *data)
     *data = 0;
     for (size_t i = 0; i < times; i++)
     {
-        CHECK(hx711_wait(dev, 200));
+        // the first conversion after power-on takes up to 400 ms at 10 SPS
+        CHECK(hx711_wait(dev, 500));
         CHECK(hx711_read_data(dev, &v));
         *data += v;
     }

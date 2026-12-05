@@ -1,0 +1,7 @@
+version: 1.0.0
+description: weigh scale with runtime calibration
+dependencies:
+  esp-idf-lib/hx711:
+    version: "*"
+    override_path: "../../../"
+  esp-idf-lib/calibration: "*"
